@@ -1,0 +1,109 @@
+name: Trigger Coze Workflow Daily
+
+on:
+  # 定时触发：每天北京时间10:00（UTC时间02:00）
+  schedule:
+    - cron: '0 2 * * *'
+  
+  # 允许手动触发（用于测试）
+  workflow_dispatch:
+    inputs:
+      custom_query:
+        description: '自定义查询词（可选）'
+        required: false
+        default: '生成今日AI资讯'
+
+jobs:
+  trigger-coze:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: 调用扣子工作流
+        id: call_coze
+        run: |
+          echo "=========================================="
+          echo "🤖 开始调用扣子工作流"
+          echo "🕐 触发时间: $(date '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "=========================================="
+          
+          # 获取自定义查询词（手动触发时使用）或使用默认值
+          QUERY="${{ github.event.inputs.custom_query }}"
+          if [ -z "$QUERY" ]; then
+            QUERY="生成今日AI资讯"
+          fi
+          
+          echo "📝 查询词: $QUERY"
+          
+          # 调用扣子工作流Webhook
+          response=$(curl -X POST '${{ secrets.COZE_WORKFLOW_URL }}' \
+            -H 'Content-Type: application/json' \
+            -d "{
+              \"query\": \"$QUERY\",
+              \"stream\": false
+            }" \
+            -w '\n%{http_code}' \
+            -s)
+          
+          # 提取HTTP状态码（最后一行）
+          http_code=$(echo "$response" | tail -n1)
+          
+          # 提取响应体（除最后一行外的所有内容）
+          response_body=$(echo "$response" | sed '$d')
+          
+          echo "📤 HTTP状态码: $http_code"
+          echo "📥 扣子响应:"
+          echo "$response_body"
+          
+          # 保存响应供后续步骤使用
+          echo "response<<EOF" >> $GITHUB_OUTPUT
+          echo "$response_body" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+          
+          echo "http_code=$http_code" >> $GITHUB_OUTPUT
+      
+      - name: 检查执行结果
+        run: |
+          response="${{ steps.call_coze.outputs.response }}"
+          http_code="${{ steps.call_coze.outputs.http_code }}"
+          
+          echo "=========================================="
+          echo "🔍 检查执行结果"
+          echo "=========================================="
+          
+          if [ "$http_code" = "200" ]; then
+            if echo "$response" | grep -qi "success\|\"code\":[ ]*0"; then
+              echo "✅ 扣子工作流调用成功"
+              exit 0
+            else
+              echo "⚠️  HTTP状态码为200，但响应可能表示失败"
+              echo "响应内容: $response"
+              exit 1
+            fi
+          else
+            echo "❌ 扣子工作流调用失败"
+            echo "HTTP状态码: $http_code"
+            echo "响应内容: $response"
+            exit 1
+          fi
+      
+      - name: 执行成功通知
+        if: success()
+        run: |
+          echo "=========================================="
+          echo "🎉 任务执行成功！"
+          echo "=========================================="
+          echo "✅ 扣子工作流已成功调用"
+          echo "📱 AI资讯简报应该已发送到你的飞书群"
+          echo "=========================================="
+      
+      - name: 执行失败通知
+        if: failure()
+        run: |
+          echo "=========================================="
+          echo "❌ 任务执行失败！"
+          echo "=========================================="
+          echo "请检查："
+          echo "1. COZE_WORKFLOW_URL是否正确"
+          echo "2. 扣子工作流是否正常发布"
+          echo "3. 飞书机器人是否正常工作"
+          echo "=========================================="
